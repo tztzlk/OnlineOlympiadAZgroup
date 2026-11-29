@@ -16,10 +16,10 @@ DOMAIN="${DOMAIN:-}"
 ADMIN_EMAIL="${ADMIN_EMAIL:-}"
 REPO_URL="${REPO_URL:-https://github.com/tztzlk/OnlineOlympiadAZgroup.git}"
 BRANCH="${BRANCH:-main}"
-APP_DIR="${APP_DIR:-/var/www/eurika}"
+APP_DIR="${APP_DIR:-/var/www/eurikaolympiads}"
 DB_NAME="online_olympiad"
 DB_USER="olympiad_app"
-CREDENTIALS_FILE="/root/eurika-credentials.txt"
+CREDENTIALS_FILE="/root/eurikaolympiads-credentials.txt"
 
 log()  { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
 warn() { printf '\033[1;33m[!] %s\033[0m\n' "$*"; }
@@ -34,6 +34,15 @@ trap 'die "Ошибка на строке $LINENO. Установка остан
 grep -q 'Ubuntu 24' /etc/os-release || warn "Скрипт проверен на Ubuntu 24.04 — на другой версии могут понадобиться правки."
 
 export DEBIAN_FRONTEND=noninteractive
+
+# Общий сервер: если в nginx уже есть другие сайты, ничего общего не трогаем —
+# фаервол не включаем, сайт по умолчанию не удаляем, Node не обновляем.
+SHARED_SERVER=0
+if [[ -d /etc/nginx/sites-enabled ]] && \
+   find /etc/nginx/sites-enabled -mindepth 1 ! -name default ! -name 'eurikaolympiads*' | grep -q .; then
+  SHARED_SERVER=1
+  warn "На сервере уже есть другие сайты — работаю в бережном режиме, общие настройки не меняю."
+fi
 
 # ---------------------------------------------------------------- пакеты
 log "Устанавливаю системные пакеты (nginx, PHP 8.3, PostgreSQL, certbot)"
@@ -52,30 +61,49 @@ if ! command -v composer >/dev/null; then
   rm -f /tmp/composer-setup.php
 fi
 
-if ! command -v node >/dev/null || [[ "$(node -v | cut -c2- | cut -d. -f1)" -lt 20 ]]; then
+if ! command -v node >/dev/null; then
   log "Устанавливаю Node.js 22 (нужен для сборки фронтенда)"
   curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
   apt-get install -y nodejs
+elif [[ "$(node -v | cut -c2- | cut -d. -f1)" -lt 20 ]]; then
+  die "Установлен Node $(node -v), а для сборки нужен 20+. Обновлять его автоматически не буду — на нём могут работать другие сайты."
 fi
 
 # ---------------------------------------------------------------- фаервол
-log "Настраиваю фаервол: открыты только SSH, HTTP и HTTPS"
-ufw allow OpenSSH >/dev/null
-ufw allow 'Nginx Full' >/dev/null
-ufw --force enable >/dev/null
+if [[ "$SHARED_SERVER" == "1" ]]; then
+  log "Фаервол не трогаю (общий сервер) — только разрешаю SSH, HTTP и HTTPS, если он уже включён"
+  ufw allow OpenSSH >/dev/null || true
+  ufw allow 'Nginx Full' >/dev/null || true
+else
+  log "Настраиваю фаервол: открыты только SSH, HTTP и HTTPS"
+  ufw allow OpenSSH >/dev/null
+  ufw allow 'Nginx Full' >/dev/null
+  ufw --force enable >/dev/null
+fi
 
 # ---------------------------------------------------------------- PHP
-log "Усиливаю настройки PHP"
-PHP_INI=/etc/php/8.3/fpm/conf.d/99-eurika.ini
-cat > "$PHP_INI" <<'INI'
-expose_php = Off
-upload_max_filesize = 25M
-post_max_size = 26M
-memory_limit = 256M
-max_execution_time = 120
-session.cookie_httponly = 1
-session.cookie_secure = 1
-INI
+log "Создаю отдельный пул PHP-FPM для Eurika (настройки не влияют на другие сайты)"
+rm -f /etc/php/8.3/fpm/conf.d/99-eurika.ini   # старая версия скрипта писала глобальный ini
+cat > /etc/php/8.3/fpm/pool.d/eurikaolympiads.conf <<'POOL'
+[eurikaolympiads]
+user = www-data
+group = www-data
+listen = /run/php/eurikaolympiads-fpm.sock
+listen.owner = www-data
+listen.group = www-data
+pm = dynamic
+pm.max_children = 20
+pm.start_servers = 3
+pm.min_spare_servers = 2
+pm.max_spare_servers = 6
+pm.max_requests = 500
+php_admin_flag[expose_php] = off
+php_admin_value[upload_max_filesize] = 25M
+php_admin_value[post_max_size] = 26M
+php_admin_value[memory_limit] = 256M
+php_admin_value[max_execution_time] = 120
+POOL
+systemctl enable php8.3-fpm >/dev/null 2>&1 || true
 systemctl restart php8.3-fpm
 
 # ---------------------------------------------------------------- код
@@ -83,6 +111,8 @@ log "Скачиваю код с GitHub ($BRANCH)"
 if [[ -d "$APP_DIR/.git" ]]; then
   git -C "$APP_DIR" fetch --quiet origin "$BRANCH"
   git -C "$APP_DIR" reset --quiet --hard "origin/$BRANCH"
+elif [[ -e "$APP_DIR" ]] && [[ -n "$(ls -A "$APP_DIR" 2>/dev/null)" ]]; then
+  die "Папка $APP_DIR уже занята чем-то другим. Укажите другую папку: добавьте APP_DIR=/var/www/eurikaolympiads-app перед bash install.sh"
 else
   mkdir -p "$(dirname "$APP_DIR")"
   git clone --quiet --branch "$BRANCH" "$REPO_URL" "$APP_DIR"
@@ -138,10 +168,23 @@ chmod -R ug+rwX "$APP_DIR/storage" "$APP_DIR/bootstrap/cache"
 
 # ---------------------------------------------------------------- nginx
 log "Настраиваю nginx для $DOMAIN"
+NGINX_CONF=/etc/nginx/sites-available/eurikaolympiads-app.conf
+# Другие включённые сайты, которые уже отвечают на этот домен, отключаем (с резервной копией),
+# иначе nginx отдаст старый сайт вместо нового.
+for f in /etc/nginx/sites-enabled/*; do
+  [[ -e "$f" ]] || continue
+  [[ "$(readlink -f "$f")" == "$NGINX_CONF" ]] && continue
+  if grep -Eq "server_name[^;]*[[:space:]](www\.)?${DOMAIN//./\\.}([[:space:];]|$)" "$f"; then
+    backup="/root/nginx-disabled-$(basename "$f")-$(date +%F-%H%M)"
+    cp -L "$f" "$backup"
+    rm -f "$f"
+    warn "Отключил старый сайт nginx $(basename "$f") для $DOMAIN (копия: $backup)"
+  fi
+done
 sed -e "s|__DOMAIN__|$DOMAIN|g" -e "s|__APP_DIR__|$APP_DIR|g" \
-    deploy/nginx/eurika.conf.template > /etc/nginx/sites-available/eurika.conf
-ln -sf /etc/nginx/sites-available/eurika.conf /etc/nginx/sites-enabled/eurika.conf
-rm -f /etc/nginx/sites-enabled/default
+    deploy/nginx/eurikaolympiads.conf.template > "$NGINX_CONF"
+ln -sf "$NGINX_CONF" /etc/nginx/sites-enabled/eurikaolympiads-app.conf
+[[ "$SHARED_SERVER" == "1" ]] || rm -f /etc/nginx/sites-enabled/default
 nginx -t
 systemctl reload nginx
 
@@ -159,6 +202,8 @@ if [[ -n "$SERVER_IP" && "$SERVER_IP" == "$DOMAIN_IP" ]]; then
     HTTPS_OK=1
     sed -i 's/^SECURITY_ENFORCE_HTTPS=.*/SECURITY_ENFORCE_HTTPS=true/' .env
     sed -i 's/^SESSION_SECURE_COOKIE=.*/SESSION_SECURE_COOKIE=true/' .env
+  else
+    warn "certbot не смог получить сертификат — сайт пока работает по http. Запустите скрипт ещё раз позже."
   fi
 else
   warn "Домен $DOMAIN указывает на ${DOMAIN_IP:-никуда}, а этот сервер — $SERVER_IP."
@@ -172,17 +217,17 @@ php artisan config:cache
 php artisan route:cache
 php artisan view:cache
 
-sed -e "s|__APP_DIR__|$APP_DIR|g" deploy/systemd/eurika-queue.service > /etc/systemd/system/eurika-queue.service
+sed -e "s|__APP_DIR__|$APP_DIR|g" deploy/systemd/eurikaolympiads-queue.service > /etc/systemd/system/eurikaolympiads-queue.service
 systemctl daemon-reload
-systemctl enable --now eurika-queue >/dev/null 2>&1
+systemctl enable --now eurikaolympiads-queue >/dev/null 2>&1
 php artisan queue:restart >/dev/null
 
 # Планировщик Laravel (на будущее) и ежедневный бэкап базы с хранением 14 дней.
-cat > /etc/cron.d/eurika <<CRON
+cat > /etc/cron.d/eurikaolympiads <<CRON
 * * * * * www-data cd $APP_DIR && php artisan schedule:run >> /dev/null 2>&1
-30 3 * * * postgres pg_dump -Fc $DB_NAME > /var/backups/eurika-\$(date +\%F).dump && find /var/backups -name 'eurika-*.dump' -mtime +14 -delete
+30 3 * * * postgres pg_dump -Fc $DB_NAME > /var/backups/eurikaolympiads-\$(date +\%F).dump && find /var/backups -name 'eurikaolympiads-*.dump' -mtime +14 -delete
 CRON
-chmod 644 /etc/cron.d/eurika
+chmod 644 /etc/cron.d/eurikaolympiads
 
 # ---------------------------------------------------------------- администратор
 ADMIN_PASSWORD=""

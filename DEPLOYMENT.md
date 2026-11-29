@@ -16,9 +16,9 @@
    Скрипт установит всё сам и в конце покажет адрес сайта, логин и пароль администратора.
    Если DNS ещё не обновился, сайт откроется по IP без HTTPS — запустите скрипт повторно
    позже, и он получит сертификат. Повторный запуск безопасен.
-4. **Сохраните секреты** из `/root/eurika-credentials.txt` (особенно `APP_KEY`) в надёжное место.
-5. **Почта.** Заполните `MAIL_*` в `/var/www/eurika/.env`, затем `cd /var/www/eurika && php artisan config:cache`.
-6. **Обновления** после новых коммитов в `main`: `sudo bash /var/www/eurika/deploy/update.sh`.
+4. **Сохраните секреты** из `/root/eurikaolympiads-credentials.txt` (особенно `APP_KEY`) в надёжное место.
+5. **Почта.** Заполните `MAIL_*` в `/var/www/eurikaolympiads/.env`, затем `cd /var/www/eurikaolympiads && php artisan config:cache`.
+6. **Обновления** после новых коммитов в `main`: `sudo bash /var/www/eurikaolympiads/deploy/update.sh`.
 
 Олимпиады создаются в админке (`/admin-login` → «Олимпиады»), можно импортировать из JSON или DOCX/PDF.
 `php artisan db:seed` в продакшене **не запускать**: он создаёт администратора с паролем `password`.

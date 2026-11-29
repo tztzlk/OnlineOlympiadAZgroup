@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 #
 # Обновление уже установленного сайта до последней версии из GitHub.
-#   sudo bash /var/www/eurika/deploy/update.sh
+#   sudo bash /var/www/eurikaolympiads/deploy/update.sh
 #
 # Сайт на время обновления показывает страницу техработ, затем снова открывается.
 
 set -Eeuo pipefail
 
-APP_DIR="${APP_DIR:-/var/www/eurika}"
+APP_DIR="${APP_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 BRANCH="${BRANCH:-main}"
 
 [[ $EUID -eq 0 ]] || { echo "Запустите через sudo."; exit 1; }
