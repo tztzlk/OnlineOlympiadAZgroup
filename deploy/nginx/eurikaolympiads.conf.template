@@ -34,7 +34,7 @@ server {
         location ~ ^/(?!index\.php$) { return 404; }
 
         include snippets/fastcgi-php.conf;
-        fastcgi_pass unix:/run/php/php8.3-fpm.sock;
+        fastcgi_pass unix:/run/php/eurikaolympiads-fpm.sock;
         fastcgi_param SCRIPT_FILENAME $realpath_root$fastcgi_script_name;
         fastcgi_param DOCUMENT_ROOT $realpath_root;
         fastcgi_read_timeout 120s;
@@ -60,6 +60,6 @@ server {
     gzip_types text/css application/javascript application/json image/svg+xml;
     gzip_min_length 1024;
 
-    error_log /var/log/nginx/eurika-error.log;
-    access_log /var/log/nginx/eurika-access.log;
+    error_log /var/log/nginx/eurikaolympiads-error.log;
+    access_log /var/log/nginx/eurikaolympiads-access.log;
 }
